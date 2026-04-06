@@ -1,59 +1,62 @@
-#include <MIDI.h> // Include MIDI library
+#include "MIDI.h"
+#include <cmath>
 
-MIDI_CREATE_DEFAULT_INSTANCE(); // Create MIDI instance
+MIDI_CREATE_DEFAULT_INSTANCE();
 
-const int transposePin = A0; // Analog pin for transposition value
-const int quantizePin = A1; // Analog pin for quantization strength value
-const int minNote = 48; // Minimum note value (C2)
-const int maxNote = 65; // Maximum note value (F3)
+const int transposePin = A0;
+const int quantizePin = A1;
+const int minNote = 0;
+const int maxNote = 127;
+
+// Array to store the mapping of input note to output note to prevent stuck notes
+byte noteMap[128];
 
 void setup() {
-  MIDI.begin(MIDI_CHANNEL_OMNI); // Start MIDI communication
-  pinMode(transposePin, INPUT); // Set transpose pin as input
-  pinMode(quantizePin, INPUT); // Set quantize pin as input
+  MIDI.begin(MIDI_CHANNEL_OMNI);
+  pinMode(transposePin, INPUT);
+  pinMode(quantizePin, INPUT);
+  // Initialize noteMap with 255 to indicate no mapping exists
+  for (int i = 0; i < 128; i++) {
+    noteMap[i] = 255;
+  }
 }
 
 void loop() {
-  int transposeValue = analogRead(transposePin); // Read transposition value from analog pin
-  int quantizeValue = analogRead(quantizePin); // Read quantization strength value from analog pin
-  
-  transposeValue = map(transposeValue, 0, 1023, -12, 12); // Map transposition value to semitones range (-12 to +12)
-  
-  quantizeValue = map(quantizeValue, 0, 1023, -6, +6); // Map quantization strength value to semitones range (-6 to +6)
-  
-  if (MIDI.read()) { // If a MIDI message is received
-    byte type = MIDI.getType(); // Get message type
-    byte channel = MIDI.getChannel(); // Get message channel
-    byte data1 = MIDI.getData1(); // Get first data byte (note or controller number)
-    byte data2 = MIDI.getData2(); // Get second data byte (velocity or controller value)
+  int rawTranspose = analogRead(transposePin);
+  int rawQuantize = analogRead(quantizePin);
 
-    if (type == midi::NoteOn || type == midi::NoteOff) { // If message is note on or note off
-      
-      data1 += transposeValue; // Add transposition value to note number
-      
-      if (quantizeValue > 0) { 
-        data1 += quantizeValue - (data1 % quantizeValue); 
-        /* If quantization strength is positive,
-           round up note number to nearest multiple of quantization strength */
+  // Map transposition value to semitones range (-12 to +12) linearly
+  int transposeValue = map(rawTranspose, 0, 1023, -12, 12);
+
+  // Map quantization strength (grid size) to 0-12 semitones
+  int quantizeValue = map(rawQuantize, 0, 1023, 0, 12);
+
+  if (MIDI.read()) {
+    byte type = MIDI.getType();
+    byte channel = MIDI.getChannel();
+    byte data1 = MIDI.getData1();
+    byte data2 = MIDI.getData2();
+
+    if (type == midi::NoteOn && data2 > 0) {
+      int note = data1 + transposeValue;
+
+      if (quantizeValue > 1) {
+        // Snap to nearest multiple of quantizeValue
+        note = (int)round((float)note / quantizeValue) * quantizeValue;
       }
-      
-      if (quantizeValue < 0) {
-        data1 -= abs(quantizeValue) - (data1 % abs(quantizeValue)); 
-        /* If quantization strength is negative,
-           round down note number to nearest multiple of absolute value of quantization strength */
-      }
-      
-      data1 = constrain(data1, minNote, maxNote); 
-      /* Constrain note number to specified range */
-      
-      MIDI.send(type, data1, data2, channel);
-      /* Send modified message */
+
+      note = constrain(note, minNote, maxNote);
+      noteMap[data1] = (byte)note;
+      MIDI.send(type, (byte)note, data2, channel);
     }
-    
+    else if (type == midi::NoteOff || (type == midi::NoteOn && data2 == 0)) {
+      if (noteMap[data1] != 255) {
+        MIDI.send(midi::NoteOff, noteMap[data1], data2, channel);
+        noteMap[data1] = 255;
+      }
+    }
     else {
       MIDI.send(type, data1, data2, channel);
-      /* Send unmodified message */
     }
-    
   }
 }
